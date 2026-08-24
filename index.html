@@ -1,0 +1,746 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Feed The Wife</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;padding:0;background:#1b1030;height:100%;overflow:hidden;touch-action:none}
+  #game{width:100%;height:100%}
+  canvas{display:block}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.85.2/dist/phaser.min.js"></script>
+<script src="shared/story.js"></script>
+<script src="shared/meta.js"></script>
+</head>
+<body>
+<div id="game"></div>
+<script>
+"use strict";
+const W = 1280, H = 720;
+const TARGET_SCORE = 500;
+const ROUND_TIME = 90;
+
+/* ---------- Procedural WebAudio ---------- */
+let AC = null;
+let muted = false;
+try { muted = localStorage.getItem("ftwMuted") === "1"; } catch (e) {}
+function reducedMotion() {
+  try { return localStorage.getItem("reducedMotion") === "1"; } catch (e) { return false; }
+}
+function initAudio() {
+  if (!AC) {
+    try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+  }
+  if (AC && AC.state === "suspended") AC.resume();
+}
+function sfx(freq, dur, type, vol, slideTo) {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  const o = AC.createOscillator();
+  const g = AC.createGain();
+  o.type = type || "square";
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+  g.gain.setValueAtTime(vol || 0.12, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(AC.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  stretch: () => sfx(180, 0.08, "sine", 0.05, 240),
+  launch:  () => { sfx(300, 0.25, "square", 0.14, 900); },
+  chomp:   () => { sfx(120, 0.12, "sawtooth", 0.2, 60); setTimeout(() => sfx(90, 0.1, "sawtooth", 0.18, 45), 90); },
+  ding:    () => { sfx(880, 0.12, "triangle", 0.14); setTimeout(() => sfx(1320, 0.18, "triangle", 0.12), 90); },
+  miss:    () => sfx(220, 0.35, "sawtooth", 0.12, 70),
+  bonk:    () => sfx(150, 0.15, "square", 0.16, 80),
+  win:     () => { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => sfx(f, 0.22, "triangle", 0.16), i * 140)); },
+  lose:    () => { [400, 340, 280, 180].forEach((f, i) => setTimeout(() => sfx(f, 0.3, "sawtooth", 0.14), i * 180)); }
+};
+
+/* ---------- Copy: taunts, compliments, reviews ---------- */
+const COMPLIMENTS = [
+  "Mmm, adequate!", "Chef's kiss, technically.", "You may live another day.",
+  "Better than yesterday's attempt.", "Is that... edible? Impressive.",
+  "My husband, the gourmet.", "Delicious. Suspiciously delicious.",
+  "I have felt joy. Briefly.", "More. NOW.", "Acceptable sustenance, peasant."
+];
+const TAUNTS = [
+  "The hunger grows...", "That was MY snack.", "I have filed a pre-complaint.",
+  "My lawyer is also hungry.", "Even the dog eats better.", "Air? AIR?!",
+  "You call that a throw?", "Gravity did better than you.", "The broccoli deserved it.",
+  "Swing again, chef boy."
+];
+const AMBIENT = [
+  "The wife taps her foot ominously.", "Somewhere, a complaint form rustles.",
+  "The fridge trembles with fear.", "Her stomach emits a foghorn.",
+  "A wild craving appears!", "The neighbors have started a betting pool."
+];
+const REVIEWS = [
+  "needed more emotional support", "tasted like regret and cumin",
+  "my mother makes it worse. somehow.", "would feed again to my enemies",
+  "the texture of a Tuesday afternoon", "crunchy in places I cannot discuss",
+  "it spoke to me. it said nothing nice.", "gordon ramsay is shaking. possibly crying.",
+  "I asked for medium. this is philosophical.", "one star. the star is crying.",
+  "flambé? more like flam-blah", "reminded me of my ex. chewy.",
+  "legally distinct from food", "so good I forgot I am mad at you"
+];
+const FOODS = [
+  { key: "sushi",    label: "SUSHI",        dessert: false },
+  { key: "pizza",    label: "PIZZA SLICE",  dessert: false },
+  { key: "cake",     label: "CAKE SLICE",   dessert: true  },
+  { key: "taco",     label: "TACO",         dessert: false },
+  { key: "dumpling", label: "DUMPLING",     dessert: false },
+  { key: "broccoli", label: "BROCCOLI",     dessert: false }
+];
+
+/* ---------- Procedural texture drawing ---------- */
+function makeTex(scene, key, size, draw) {
+  if (scene.textures.exists(key)) return;
+  const g = scene.make.graphics({ x: 0, y: 0, add: false });
+  draw(g);
+  g.generateTexture(key, size.w, size.h);
+  g.destroy();
+}
+function drawFoodTextures(scene) {
+  // sushi: rice block + salmon top + nori band
+  makeTex(scene, "sushi", { w: 64, h: 52 }, (g) => {
+    g.fillStyle(0xf7f3e8); g.fillRoundedRect(6, 16, 52, 30, 10);
+    g.fillStyle(0x1c2b1e); g.fillRect(24, 14, 16, 34);
+    g.fillStyle(0xff7a4d); g.fillRoundedRect(8, 6, 48, 18, 9);
+    g.fillStyle(0xffb08f); g.fillRect(12, 12, 40, 3);
+  });
+  // pizza slice: triangle + crust + pepperoni
+  makeTex(scene, "pizza", { w: 60, h: 60 }, (g) => {
+    g.fillStyle(0xf2c14e); g.fillTriangle(30, 58, 4, 8, 56, 8);
+    g.fillStyle(0xd98e32); g.fillRoundedRect(2, 2, 56, 12, 6);
+    g.fillStyle(0xd63c2e);
+    g.fillCircle(20, 20, 6); g.fillCircle(38, 24, 6); g.fillCircle(29, 40, 5);
+  });
+  // cake slice: pink wedge + cream stripes + cherry
+  makeTex(scene, "cake", { w: 58, h: 56 }, (g) => {
+    g.fillStyle(0xff9ecb); g.fillTriangle(29, 54, 5, 12, 53, 12);
+    g.fillStyle(0xfff0f5); g.fillRect(8, 22, 42, 5); g.fillRect(11, 36, 36, 5);
+    g.fillStyle(0xc2185b); g.fillCircle(29, 10, 8);
+    g.fillStyle(0x4caf50); g.fillRect(27, 0, 4, 6);
+  });
+  // taco: folded shell + filling
+  makeTex(scene, "taco", { w: 62, h: 46 }, (g) => {
+    g.fillStyle(0xf0a830); g.slice(4, 6, 54, 54, Phaser.Math.DegToRad(180), false); g.fillPath();
+    g.fillStyle(0x6b8e23); g.fillCircle(20, 16, 5); g.fillCircle(34, 13, 5); g.fillCircle(44, 19, 4);
+    g.fillStyle(0x8b4513); g.fillCircle(27, 20, 4); g.fillCircle(39, 22, 4);
+    g.fillStyle(0xe74c3c); g.fillCircle(31, 26, 3);
+  });
+  // dumpling: plump crescent with pleats
+  makeTex(scene, "dumpling", { w: 60, h: 44 }, (g) => {
+    g.fillStyle(0xf5e6c8); g.fillEllipse(30, 28, 52, 30);
+    g.lineStyle(2.5, 0xd9bd8f);
+    g.beginPath(); g.moveTo(14, 24); g.lineTo(20, 12); g.strokePath();
+    g.beginPath(); g.moveTo(24, 20); g.lineTo(28, 9); g.strokePath();
+    g.beginPath(); g.moveTo(34, 20); g.lineTo(36, 9); g.strokePath();
+    g.beginPath(); g.moveTo(44, 23); g.lineTo(48, 13); g.strokePath();
+  });
+  // broccoli of shame (also a food)
+  makeTex(scene, "broccoli", { w: 54, h: 58 }, (g) => {
+    g.fillStyle(0x9ccc65); g.fillRect(22, 30, 10, 24);
+    g.fillStyle(0x2e7d32);
+    g.fillCircle(27, 20, 15); g.fillCircle(15, 26, 9); g.fillCircle(39, 26, 9); g.fillCircle(27, 10, 10);
+  });
+  // crumb particle
+  makeTex(scene, "crumb", { w: 8, h: 8 }, (g) => {
+    g.fillStyle(0xffffff); g.fillCircle(4, 4, 3.5);
+  });
+}
+function drawWifeTextures(scene) {
+  const S = 260;
+  makeTex(scene, "wife_hair", { w: S, h: S }, (g) => {
+    g.fillStyle(0x5b2a86);
+    g.fillCircle(S/2, S/2 - 10, S/2 - 6);
+    g.fillCircle(S/2 - 70, S/2 + 40, 52);
+    g.fillCircle(S/2 + 70, S/2 + 40, 52);
+    g.fillCircle(S/2 - 96, S/2 - 20, 40);
+    g.fillCircle(S/2 + 96, S/2 - 20, 40);
+  });
+  makeTex(scene, "wife_face", { w: S, h: S }, (g) => {
+    g.fillStyle(0xffd9b3); g.fillEllipse(S/2, S/2, S - 90, S - 70);
+    g.fillStyle(0xffffff);
+    g.fillEllipse(S/2 - 42, S/2 - 55, 40, 30);
+    g.fillEllipse(S/2 + 42, S/2 - 55, 40, 30);
+    g.fillStyle(0x222222);
+    g.fillCircle(S/2 - 40, S/2 - 53, 8);
+    g.fillCircle(S/2 + 44, S/2 - 53, 8);
+    g.lineStyle(6, 0x5b2a86);
+    g.beginPath(); g.moveTo(S/2 - 62, S/2 - 82); g.lineTo(S/2 - 22, S/2 - 72); g.strokePath();
+    g.beginPath(); g.moveTo(S/2 + 62, S/2 - 82); g.lineTo(S/2 + 22, S/2 - 72); g.strokePath();
+    g.fillStyle(0xffa07a); g.fillEllipse(S/2, S/2 - 18, 16, 10);
+  });
+  makeTex(scene, "wife_mouth", { w: S, h: S }, (g) => {
+    g.fillStyle(0x5a1020); g.fillEllipse(S/2, S/2 + 40, 130, 110);
+    g.fillStyle(0xffffff); g.fillRect(S/2 - 52, S/2 - 6, 104, 14);
+    g.fillStyle(0xb03050); g.fillEllipse(S/2, S/2 + 80, 44, 26);
+  });
+}
+
+/* ---------- Game scene ---------- */
+class GameScene extends Phaser.Scene {
+  constructor() { super("game"); }
+
+  create() {
+    this.state = "menu";
+    this.score = 0;
+    this.combo = 0;
+    this.patience = 100;
+    this.timeLeft = ROUND_TIME;
+    this.bites = 0;
+    this.elapsed = 0;
+    this.ambientTimer = 6;
+    this.issues = 0;
+    this.desserts = 0;
+    this.broccoliHits = 0;
+    this.streakTier = 0;
+
+    drawFoodTextures(this);
+    drawWifeTextures(this);
+
+    // background
+    const bg = this.add.graphics();
+    bg.fillGradientStyle(0x2b1b4d, 0x2b1b4d, 0x7b3fa0, 0x4a2585, 1);
+    bg.fillRect(0, 0, W, H);
+    for (let i = 0; i < 30; i++) {
+      bg.fillStyle(0xffffff, Phaser.Math.FloatBetween(0.15, 0.5));
+      bg.fillCircle(Phaser.Math.Between(0, W), Phaser.Math.Between(0, H - 140), Phaser.Math.Between(1, 2.5));
+    }
+    bg.fillStyle(0x3d8b40); bg.fillRect(0, H - 70, W, 70);
+    bg.fillStyle(0x2e6b31); bg.fillRect(0, H - 70, W, 10);
+    const tableG = this.add.graphics();
+    tableG.fillStyle(0x8a5a2b); tableG.fillRect(60, H - 130, 220, 60);
+    tableG.fillStyle(0x6e4520); tableG.fillRect(80, H - 70, 24, 70); tableG.fillRect(236, H - 70, 24, 70);
+
+    // physics
+    this.physics.world.setBounds(-200, -400, W + 400, H + 400);
+    const ground = this.physics.add.staticImage(W / 2, H + 20, "crumb").setScale(200, 6).refreshBody().setVisible(false);
+    this.foods = this.physics.add.group();
+    this.physics.add.collider(this.foods, ground);
+    this.shames = [];
+
+    // slingshot
+    this.slingX = 170; this.slingY = H - 190;
+    const sling = this.add.graphics();
+    sling.lineStyle(14, 0x6e4520);
+    sling.beginPath(); sling.moveTo(this.slingX - 26, H - 70); sling.lineTo(this.slingX, this.slingY + 10); sling.strokePath();
+    sling.beginPath(); sling.moveTo(this.slingX + 26, H - 70); sling.lineTo(this.slingX, this.slingY + 10); sling.strokePath();
+
+    // wife (container scales up per bite)
+    this.wifeScale = 1;
+    this.wife = this.add.container(W - 170, H - 235);
+    this.wifeHair = this.add.image(0, 40, "wife_hair");
+    this.wifeFace = this.add.image(0, 0, "wife_face");
+    this.wifeMouth = this.add.image(0, 55, "wife_mouth");
+    this.wife.add([this.wifeHair, this.wifeFace, this.wifeMouth]);
+    // chewing arm / fork for flavor
+    this.mouthZone = this.add.zone(0, 0, 230, 270);
+    this.physics.add.existing(this.mouthZone, true);
+    this.physics.add.overlap(this.foods, this.mouthZone, this.onFeed, null, this);
+
+    // aim graphics
+    this.aimG = this.add.graphics();
+    this.currentFood = null;
+    this.nextFoodDelay = 0;
+
+    // particles
+    this.crumbs = this.add.particles(0, 0, "crumb", {
+      speed: { min: 60, max: 260 }, angle: { min: 200, max: 340 },
+      scale: { start: 1.2, end: 0 }, lifespan: 700, quantity: 12,
+      tint: [0xf7f3e8, 0xf2c14e, 0xff9ecb], emitting: false
+    });
+
+    // UI
+    this.uiScore = this.add.text(16, 10, "", { fontFamily: "Arial", fontSize: "28px", fontStyle: "bold", color: "#ffe66d" }).setDepth(50);
+    this.uiTime = this.add.text(W / 2, 12, "", { fontFamily: "Arial", fontSize: "26px", color: "#ffffff" }).setOrigin(0.5, 0).setDepth(50);
+    this.uiCombo = this.add.text(16, 44, "", { fontFamily: "Arial", fontSize: "22px", color: "#ff9ecb" }).setDepth(50);
+    this.uiTaunt = this.add.text(W / 2, 64, "", { fontFamily: "Arial", fontSize: "20px", color: "#e0d0ff", wordWrap: { width: 700 } }).setOrigin(0.5, 0).setDepth(50).setAlpha(0.95);
+    this.patienceBar = this.add.graphics().setDepth(50);
+    this.panel = this.add.rectangle(150, 34, 300, 62, 0x000000, 0.35).setDepth(49);
+
+    // craving streak multiplier indicator (flaming plate, escalates at 3/5/8)
+    this.streakC = this.add.container(345, 34).setDepth(51).setVisible(false);
+    this.streakG = this.add.graphics();
+    this.streakT = this.add.text(0, 30, "", { fontFamily: "Arial", fontSize: "20px", fontStyle: "bold", color: "#ff9ecb", stroke: "#000000", strokeThickness: 3 }).setOrigin(0.5);
+    this.streakC.add([this.streakG, this.streakT]);
+
+    // craving bubble above wife
+    this.craving = null;
+    this.bubble = this.add.container(W - 170, 120).setDepth(40);
+    const bubBg = this.add.ellipse(0, 0, 210, 84, 0xffffff, 0.92);
+    const bubTail = this.add.triangle(0, 46, -14, 0, 14, 0, 0, 26, 0xffffff, 0.92);
+    this.bubbleIcon = this.add.image(0, -6, "cake").setScale(0.9);
+    this.bubbleText = this.add.text(0, 26, "", { fontFamily: "Arial", fontSize: "13px", color: "#5a1020" }).setOrigin(0.5);
+    this.bubble.add([bubBg, bubTail, this.bubbleIcon, this.bubbleText]);
+    this.tweens.add({ targets: this.bubble, y: 112, duration: 900, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+
+    // cold open: "Critical Mouth Theory" premise (once per session), then menu
+    if (window.FPS_Story && !GameScene.coldOpenShown) {
+      GameScene.coldOpenShown = true;
+      FPS_Story.coldOpen([
+        { title: "CRITICAL MOUTH THEORY", body: "Your wife is not just hungry. She is the most feared food critic in the city." },
+        { title: "2,000,000 READERS", body: "Her review blog has 2,000,000 readers. You are cooking dinner." },
+        { title: "PUBLISH OR PERISH", body: "Every dish you land becomes a published review, numbered and archived forever. Miss, and the Flying Broccoli of Shame files its own column." }
+      ], () => this.buildMenuOverlay());
+    } else {
+      this.buildMenuOverlay();
+    }
+    this.refreshHud();
+    this.newCraving();
+    this.spawnLoadedFood();
+
+    // input
+    this.input.on("pointerdown", () => initAudio());
+    this.input.keyboard.on("keydown-SPACE", () => {
+      if (this.state === "play" && this.aiming && !this.pointerAiming) {
+        this.fire(this.kbAngle, this.kbPower);
+        this.aiming = false;
+      }
+    });
+    // keep the static mouth hitbox glued to the growing wife
+    const syncZone = () => { if (this.mouthZone && this.mouthZone.body) this.mouthZone.body.updateFromGameObject(); };
+    this.events.on("update", syncZone);
+  }
+
+  buildMenuOverlay() {
+    this.menu = this.add.container(W / 2, H / 2).setDepth(100);
+    const dim = this.add.rectangle(0, 0, W, H, 0x12081f, 0.88);
+    const title = this.add.text(0, -190, "FEED THE WIFE", { fontFamily: "Arial", fontSize: "64px", fontStyle: "bold", color: "#ffe66d" }).setOrigin(0.5);
+    const sub = this.add.text(0, -130, "A physics launcher about marital snack-based diplomacy", { fontFamily: "Arial", fontSize: "20px", color: "#e0d0ff" }).setOrigin(0.5);
+    const howto = this.add.text(0, -30,
+      "HOW TO PLAY (real controls):\n" +
+      "- DRAG anywhere with mouse or finger to aim the slingshot, release to fire\n" +
+      "- Keyboard: LEFT/RIGHT aim, UP/DOWN power, SPACE to fire\n" +
+      "- Land food in her EVER-GROWING mouth before patience runs out\n" +
+      "- Feed her what the craving bubble shows for combo bonuses\n" +
+      "- Missed shots summon the Flying Broccoli of Shame. It holds grudges.\n" +
+      "- Win: score " + TARGET_SCORE + " points OR survive " + ROUND_TIME + " seconds",
+      { fontFamily: "Arial", fontSize: "19px", color: "#ffffff", align: "center", lineSpacing: 8 }).setOrigin(0.5);
+    const joke = this.add.text(0, 120, "Warning: her hunger scales exponentially. Literally. Watch her head.", { fontFamily: "Arial", fontSize: "17px", color: "#ff9ecb" }).setOrigin(0.5);
+    const start = this.add.text(0, 185, "CLICK or press SPACE to begin catering", { fontFamily: "Arial", fontSize: "26px", fontStyle: "bold", color: "#7CFC98" }).setOrigin(0.5);
+    this.tweens.add({ targets: start, alpha: 0.3, duration: 500, yoyo: true, repeat: -1 });
+    // sound toggle, persisted
+    const snd = this.add.text(0, 240, "SOUND: " + (muted ? "OFF" : "ON"), { fontFamily: "Arial", fontSize: "20px", fontStyle: "bold", color: "#e0d0ff" })
+      .setOrigin(0.5).setInteractive({ useHandCursor: true });
+    snd.on("pointerdown", () => {
+      muted = !muted;
+      try { localStorage.setItem("ftwMuted", muted ? "1" : "0"); } catch (e) {}
+      snd.setText("SOUND: " + (muted ? "OFF" : "ON"));
+      this.sndTouched = true;
+    });
+    this.menu.add([dim, title, sub, howto, joke, start, snd]);
+    this.time.delayedCall(5000, () => { if (this.state === "menu") this.startGame(); });
+    this.input.once("pointerdown", () => { if (!this.sndTouched) this.startGame(); this.sndTouched = false; });
+    this.input.keyboard.once("keydown-SPACE", () => this.startGame());
+  }
+
+  startGame() {
+    if (this.state !== "menu") return;
+    initAudio();
+    this.state = "play";
+    this.menu.setVisible(false).setActive(false);
+    sfx(660, 0.15, "triangle", 0.14);
+  }
+
+  refreshHud() {
+    this.uiScore.setText("SCORE: " + this.score + " / " + TARGET_SCORE);
+    this.uiTime.setText(Math.ceil(this.timeLeft) + "s");
+    this.uiCombo.setText(this.combo > 1 ? "COMBO x" + this.combo : "");
+    // low patience: pulse red AND jitter (color + motion signal), motion skipped under reduced-motion
+    const low = this.patience <= 25 && this.state === "play";
+    const rm = reducedMotion();
+    let ox = 0, oy = 0, alpha = 1;
+    if (low && !rm) { ox = Phaser.Math.Between(-2, 2); oy = Phaser.Math.Between(-1, 1); }
+    if (low) alpha = rm ? 0.85 : 0.55 + 0.45 * Math.sin(this.time.now / 90);
+    const col = low || this.patience <= 25 ? 0xff2222 : (this.patience > 50 ? 0x7CFC98 : 0xffd93d);
+    this.patienceBar.clear();
+    this.patienceBar.fillStyle(0x000000, 0.4).fillRoundedRect(16 + ox, 70 + oy, 260, 22, 8);
+    this.patienceBar.fillStyle(col, alpha).fillRoundedRect(18 + ox, 72 + oy, Math.max(2, 256 * (this.patience / 100)), 18, 6);
+    this.patienceBar.fillStyle(0xffffff, 1);
+    this.uiScore.setDepth(60);
+    this.updateStreakFx();
+  }
+
+  streakMult() {
+    return this.combo >= 8 ? 4 : (this.combo >= 5 ? 3 : (this.combo >= 3 ? 2 : 1));
+  }
+
+  updateStreakFx() {
+    const m = this.streakMult();
+    if (m <= 1) { this.streakC.setVisible(false); this.streakTier = 0; return; }
+    const escalate = m !== this.streakTier;
+    this.streakC.setVisible(true);
+    this.streakTier = m;
+    if (!escalate) return;
+    const g = this.streakG;
+    g.clear();
+    g.fillStyle(0xf3f3f3, 1); g.fillEllipse(0, 16, 56, 20);       // plate
+    g.fillStyle(0xcfcfcf, 1); g.fillEllipse(0, 14, 40, 10);        // plate well
+    const flames = m + 2;                                          // 5/7/9 tongues
+    const cols = [0xffd93d, 0xff8c1a, 0xff3b1a];
+    for (let i = 0; i < flames; i++) {
+      const fx = -21 + i * ((m >= 4 ? 42 : m >= 3 ? 36 : 30) / (flames - 1));
+      const fh = 12 + ((i * 7) % 9) + m * 3;
+      g.fillStyle(cols[i % 3], 0.95);
+      g.fillTriangle(fx - 4, 8, fx + 4, 8, fx, 8 - fh);
+    }
+    this.streakT.setText("STREAK x" + m);
+    this.tweens.add({ targets: this.streakC, scale: { from: 1.35, to: 1 }, duration: 200, ease: "Back.easeOut" });
+  }
+
+  newCraving() {
+    this.craving = Phaser.Utils.Array.GetRandom(FOODS);
+    this.bubbleIcon.setTexture(this.craving.key);
+    this.bubbleText.setText("I crave " + this.craving.label);
+    if (this.state === "play") sfx(520, 0.1, "sine", 0.08, 700);
+  }
+
+  spawnLoadedFood() {
+    if (this.currentFood) return;
+    const f = Phaser.Utils.Array.GetRandom(FOODS);
+    this.currentFood = this.physics.add.sprite(this.slingX, this.slingY, f.key)
+      .setScale(1).setData("def", f).setCircle(24).setBounce(0.45).setDragX(8);
+    this.foods.add(this.currentFood);
+    this.currentFood.body.setAllowGravity(true);
+    this.currentFood.disableBody(true, true);
+    // pouch preview
+    this.currentFood.enableBody(true, this.slingX, this.slingY, true, true);
+    this.currentFood.body.moves = false;
+  }
+
+  /* ---------- aiming ---------- */
+  startAim(px, py) {
+    if (!this.currentFood || this.currentFood.launched) return;
+    this.aiming = true;
+    this.kbAngle = Phaser.Math.DegToRad(-45);
+    this.kbPower = 0.7;
+  }
+
+  updateAimFromPointer(p) {
+    const dx = this.slingX - p.x, dy = this.slingY - p.y;
+    const dist = Math.min(Math.hypot(dx, dy), 240);
+    const ang = Math.atan2(dy, dx);
+    this.lastAng = ang;
+    this.aimVec = { x: Math.cos(ang) * dist, y: Math.sin(ang) * dist };
+    this.drawAim(ang, dist / 240);
+  }
+
+  drawAim(ang, power01) {
+    const g = this.aimG;
+    g.clear();
+    if (power01 <= 0.02) return;
+    // power indicator arc around anchor
+    const col = Phaser.Display.Color.GetColor(Phaser.Math.Linear(120, 255, power01), Phaser.Math.Linear(255, 60, power01), 60);
+    g.lineStyle(8, col, 0.9);
+    g.beginPath();
+    g.arc(this.slingX, this.slingY, 46, -Math.PI / 2, -Math.PI / 2 + power01 * Math.PI * 2);
+    g.strokePath();
+    // pouch pull visual
+    const px = this.slingX - Math.cos(ang) * power01 * 60;
+    const py = this.slingY - Math.sin(ang) * power01 * 60;
+    g.lineStyle(6, 0x4a2f14, 1);
+    g.beginPath(); g.moveTo(this.slingX - 22, this.slingY + 6); g.lineTo(px, py); g.strokePath();
+    g.beginPath(); g.moveTo(this.slingX + 22, this.slingY + 6); g.lineTo(px, py); g.strokePath();
+    if (this.currentFood) { this.currentFood.x = px; this.currentFood.y = py; }
+    // dotted trajectory preview
+    const speed = 380 + power01 * 720;
+    let vx = Math.cos(ang) * speed, vy = Math.sin(ang) * speed;
+    let tx = px, ty = py;
+    for (let i = 0; i < 26; i++) {
+      vx *= 0.995; vy += 900 * 0.03;
+      tx += vx * 0.03; ty += vy * 0.03;
+      g.fillStyle(col, 0.75 - i * 0.025);
+      g.fillCircle(tx, ty, 4);
+      if (ty > H - 70) break;
+    }
+  }
+
+  fire(ang, power01) {
+    const food = this.currentFood;
+    if (!food || food.launched || !this.aiming && ang === undefined) return;
+    this.aimG.clear();
+    food.body.moves = true;
+    food.launched = true;
+    const speed = 380 + power01 * 720;
+    food.setVelocity(Math.cos(ang) * speed, Math.sin(ang) * speed);
+    food.setData("t0", this.time.now);
+    // squash and stretch along velocity
+    food.setScale(1.5, 0.55);
+    this.tweens.add({ targets: food, scaleX: 1, scaleY: 1, duration: 420, ease: "Back.easeOut" });
+    SFX.launch();
+    sfx(140, 0.12, "sine", 0.08, 90);
+    this.currentFood = null;
+    this.nextFoodDelay = 700;
+  }
+
+  /* ---------- main loop ---------- */
+  update(time, delta) {
+    const dt = Math.min(delta, 50) / 1000;
+    if (this.state !== "play") return;
+
+    // pointer aiming
+    const p = this.input.activePointer;
+    if (p.isDown && !this.aiming && this.state === "play") {
+      this.startAim(p.x, p.y);
+      this.pointerAiming = true;
+    }
+    if (this.aiming && this.pointerAiming) {
+      if (p.isDown) {
+        this.updateAimFromPointer(p);
+        if (time % 120 < 20) SFX.stretch();
+      } else {
+        if (this.lastAng !== undefined) {
+          const dist = Math.hypot(this.aimVec ? this.aimVec.x : 0, this.aimVec ? this.aimVec.y : 0);
+          if (dist > 30) this.fire(this.lastAng, Math.min(1, dist / 240));
+        }
+        this.aiming = false; this.pointerAiming = false;
+        this.aimG.clear();
+        if (this.currentFood) { this.currentFood.x = this.slingX; this.currentFood.y = this.slingY; }
+      }
+    }
+
+    // keyboard aiming
+    const kb = this.input.keyboard;
+    if (this.aiming && !this.pointerAiming) {
+      let changed = false;
+      if (kb.addKey("LEFT").isDown) { this.kbAngle -= 1.6 * dt; changed = true; }
+      if (kb.addKey("RIGHT").isDown) { this.kbAngle += 1.6 * dt; changed = true; }
+      if (kb.addKey("UP").isDown) { this.kbPower = Math.min(1, this.kbPower + 0.8 * dt); changed = true; }
+      if (kb.addKey("DOWN").isDown) { this.kbPower = Math.max(0.05, this.kbPower - 0.8 * dt); changed = true; }
+      this.kbAngle = Phaser.Math.Clamp(this.kbAngle, -Math.PI + 0.3, -0.05);
+      this.drawAim(this.kbAngle, this.kbPower);
+      if (changed && time % 150 < 20) SFX.stretch();
+    }
+
+    // auto-load next food
+    if (!this.currentFood && !this.aiming) {
+      this.nextFoodDelay -= delta;
+      if (this.nextFoodDelay <= 0) this.spawnLoadedFood();
+    }
+
+    // patience drains constantly, faster over time
+    this.elapsed += dt;
+    const drain = 2.1 + this.elapsed / 30;
+    this.patience = Phaser.Math.Clamp(this.patience - drain * dt, 0, 100);
+    if (this.patience <= 0) return this.endGame(false, "SHE HAS FILED A COMPLAINT");
+
+    // round timer
+    this.timeLeft -= dt;
+    if (this.timeLeft <= 0) return this.endGame(true, "YOU SURVIVED THE FEEDING");
+
+    // ambient commentary
+    this.ambientTimer -= dt;
+    if (this.ambientTimer <= 0) {
+      this.ambientTimer = Phaser.Math.Between(6, 9);
+      this.showTaunt(Phaser.Utils.Array.GetRandom(AMBIENT), "#c9b8ff");
+    }
+
+    // wife head hitbox follows her position (grows with her via scale sync)
+    const mx = this.wife.x;
+    const my = this.wife.y + 10 * this.wifeScale;
+    this.mouthZone.setPosition(mx, my);
+    this.mouthZone.setSize(230 * this.wifeScale, 270 * this.wifeScale);
+
+    // missed shots -> broccoli of shame
+    this.foods.getChildren().forEach((f) => {
+      if (!f.launched || f.fed) return;
+      if (f.y > H + 80 || f.x > W + 120 || f.x < -120 || f.body.blocked.down) {
+        f.fed = true;
+        f.destroy();
+        this.onMiss();
+      }
+    });
+
+    this.refreshHud();
+    this.checkShames();
+  }
+
+  showTaunt(msg, color) {
+    this.uiTaunt.setText(msg);
+    this.uiTaunt.setColor(color || "#e0d0ff");
+    this.tweens.killTweensOf(this.uiTaunt);
+    this.uiTaunt.setAlpha(1);
+    this.tweens.add({ targets: this.uiTaunt, alpha: 0.15, delay: 1800, duration: 800 });
+  }
+
+  checkShames() {
+    for (let i = this.shames.length - 1; i >= 0; i--) {
+      const s = this.shames[i];
+      if (s.done) this.shames.splice(i, 1);
+    }
+  }
+
+  /* ---------- feeding ---------- */
+  onFeed(zone, food) {
+    if (!food.launched || food.fed || this.state !== "play") return;
+    food.fed = true;
+    const def = food.getData("def");
+    const px = food.x, py = food.y;
+    food.destroy();
+
+    // rating 1-10, craving match boosts it
+    let rating = Phaser.Math.Between(3, 10);
+    let bonus = 0;
+    if (this.craving && def.key === this.craving.key) {
+      rating = Math.min(10, rating + 2);
+      bonus = def.dessert ? 60 : 30;
+    }
+    this.combo++;
+    const pts = (rating * 5 + bonus) * this.streakMult();
+    this.score += pts;
+    this.patience = Phaser.Math.Clamp(this.patience + 16, 0, 100);
+    this.bites++;
+
+    // juice: chomp shake, crumbs, wife chew + growth
+    SFX.chomp();
+    setTimeout(() => SFX.ding(), 160);
+    if (!reducedMotion()) this.cameras.main.shake(130, 0.012);
+    this.crumbs.setParticleTint(def.key === "cake" ? 0xff9ecb : 0xf7f3e8);
+    this.crumbs.emitParticleAt(px, py, 14);
+    this.tweens.add({ targets: this.wifeMouth, scaleY: 1.25, duration: 90, yoyo: true });
+    this.bitesGrowth();
+    this.floatText("+" + pts + (this.streakMult() > 1 ? "  (x" + this.streakMult() + ")" : ""), px, py - 20, "#ffe66d", 26);
+    this.floatText(rating + "/10 stars", px, py - 52, "#ffffff", 18);
+    // every landed dish is published to the blog, numbered forever
+    this.issues++;
+    this.showTaunt("ISSUE #" + String(this.issues).padStart(3, "0") + ": " + rating + "/10 stars. " + Phaser.Utils.Array.GetRandom(REVIEWS), "#ffe66d");
+    if (bonus) {
+      if (def.dessert) this.desserts++;
+      this.floatText("CRAVING BONUS!" + (def.dessert ? " DESSERT x2 CRAVE!" : ""), px, py - 84, "#ff9ecb", 20);
+    }
+    this.newCraving();
+
+    if (this.score >= TARGET_SCORE) this.endGame(true, "SHE IS FULL. MIRACLE ACHIEVED");
+  }
+
+  bitesGrowth() {
+    this.wifeScale = Math.min(1.8, 1 + this.bites * 0.04);
+    this.tweens.add({ targets: this.wife, scale: this.wifeScale, duration: 260, ease: "Back.easeOut" });
+  }
+
+  floatText(str, x, y, color, size) {
+    const t = this.add.text(x, y, str, {
+      fontFamily: "Arial", fontSize: size + "px", fontStyle: "bold",
+      color: color, stroke: "#000000", strokeThickness: 4
+    }).setOrigin(0.5).setDepth(70).setScale(reducedMotion() ? 1 : 0.2);
+    // scale-pop retune: pop 0 -> 1.15 -> 1 (Back ease), rise 40px/600ms, fade last 200ms
+    if (!reducedMotion()) this.tweens.add({ targets: t, scale: { from: 0.2, to: 1 }, duration: 220, ease: "Back.easeOut" });
+    this.tweens.add({ targets: t, scale: 1.15, delay: 220, duration: 90, yoyo: true });
+    this.tweens.add({ targets: t, y: y - 40, duration: 600, ease: "Quad.easeOut" });
+    this.tweens.add({ targets: t, alpha: 0, delay: reducedMotion() ? 350 : 400, duration: 200, onComplete: () => t.destroy() });
+  }
+
+  /* ---------- miss -> flying broccoli of shame ---------- */
+  onMiss() {
+    if (this.state !== "play") return;
+    this.combo = 0;
+    this.broccoliHits++;
+    SFX.miss();
+    this.showTaunt(Phaser.Utils.Array.GetRandom(TAUNTS), "#ff8080");
+    const shame = this.physics.add.sprite(W + 80, Phaser.Math.Between(120, 300), "broccoli").setDepth(60).setScale(1.6);
+    shame.body.setAllowGravity(false);
+    this.shames.push(shame);
+    const tx = 150, ty = 34; // player UI panel
+    this.tweens.add({
+      targets: shame,
+      x: { value: tx, ease: "Linear" },
+      y: [shame.y - 140, ty],
+      duration: 1300,
+      onUpdate: (tw) => { shame.rotation += 0.22; },
+      onComplete: () => {
+        SFX.bonk();
+        if (!reducedMotion()) this.cameras.main.shake(180, 0.02);
+        this.patience = Phaser.Math.Clamp(this.patience - 6, 0, 100);
+        this.panel.setFillStyle(0xff2222, 0.55);
+        this.time.delayedCall(220, () => this.panel.setFillStyle(0x000000, 0.35));
+        this.floatText("BONK! -6 PATIENCE", tx + 40, ty + 50, "#ff4d4d", 20);
+        this.tweens.add({ targets: shame, alpha: 0, scale: 0.3, duration: 300, onComplete: () => { shame.done = true; shame.destroy(); } });
+      }
+    });
+  }
+
+  /* ---------- win / lose / restart ---------- */
+  endGame(win, reason) {
+    if (this.state === "over") return;
+    this.state = "over";
+    if (window.FPS_Meta) FPS_Meta.round("feed-the-wife", { won: win, score: this.score });
+    this.aiming = false;
+    this.aimG.clear();
+    win ? SFX.win() : SFX.lose();
+    if (!win && !reducedMotion()) this.cameras.main.shake(400, 0.02);
+
+    const over = this.add.container(W / 2, H / 2).setDepth(110);
+    const dim = this.add.rectangle(0, 0, W, H, 0x12081f, 0.85);
+    const title = this.add.text(0, -140, win ? "YOU WIN!" : "GAME OVER", {
+      fontFamily: "Arial", fontSize: "72px", fontStyle: "bold",
+      color: win ? "#7CFC98" : "#ff4d4d"
+    }).setOrigin(0.5);
+    const why = this.add.text(0, -60, reason + "\n" + (win
+      ? Phaser.Utils.Array.GetRandom(["She demands seconds tomorrow.", "The marriage survives on carbs.", "A balanced diet of chaos."])
+      : Phaser.Utils.Array.GetRandom(["She has filed a complaint.", "Her lawyer is also her stomach.", "The fridge will testify against you."])), {
+      fontFamily: "Arial", fontSize: "26px", color: "#ffffff", align: "center", lineSpacing: 10
+    }).setOrigin(0.5);
+    const stats = this.add.text(0, 40,
+      "Score: " + this.score + "   Bites: " + this.bites + "   Head size: x" + this.wifeScale.toFixed(2), {
+      fontFamily: "Arial", fontSize: "22px", color: "#ffe66d"
+    }).setOrigin(0.5);
+    const again = this.add.text(0, 130, "CLICK or press R to feed again", {
+      fontFamily: "Arial", fontSize: "28px", fontStyle: "bold", color: "#7CFC98"
+    }).setOrigin(0.5);
+    this.tweens.add({ targets: again, alpha: 0.3, duration: 500, yoyo: true, repeat: -1 });
+    over.add([dim, title, why, stats, again]);
+
+    // restart only allowed once the published verdict card is dismissed
+    this.reportOpen = true; // stays true until report card onClose flips it below
+    const tryRestart = () => { if (!this.reportOpen) this.scene.restart(); };
+    this.time.delayedCall(600, () => {
+      this.input.once("pointerdown", tryRestart);
+      this.input.keyboard.once("keydown-R", tryRestart);
+      this.input.keyboard.once("keydown-SPACE", tryRestart);
+    });
+
+    // epilogue: report-card style PUBLISHED VERDICT graded by the wife's blog
+    this.time.delayedCall(1100, () => {
+      if (!window.FPS_Story) { this.reportOpen = false; return; }
+      const gUp = (v, b, a) => v >= a ? "A" : v >= b ? "B" : v > 0 ? "C" : "F";
+      const gDown = (v) => ["A", "B", "C", "C", "D", "F"][Math.min(v, 5)];
+      const pct = this.score / TARGET_SCORE;
+      const summary = pct >= 1 ? "\"Two million readers just made reservations.\" - The Critical Mouth"
+        : pct >= 0.6 ? "\"Come back when you can plate a souffle.\" - The Critical Mouth"
+        : pct >= 0.3 ? "\"Edible adjacent. We need to talk about your plating.\" - The Critical Mouth"
+        : "\"One star. The star is crying.\" - The Critical Mouth";
+      FPS_Story.reportCard({
+        title: win ? "FINAL REVIEW - PUBLISHED" : "FINAL REVIEW - UNFINISHED DRAFT",
+        buttonLabel: "COOK AGAIN",
+        summary: summary,
+        stats: [
+          { label: "Meals Served", value: this.bites, grade: gUp(this.bites, 6, 12) },
+          { label: "Dessert Combos", value: this.desserts, grade: gUp(this.desserts, 2, 4) },
+          { label: "Broccoli Incidents", value: this.broccoliHits, grade: gDown(this.broccoliHits) }
+        ],
+        onClose: () => { this.reportOpen = false; this.scene.restart(); }
+      });
+    });
+  }
+}
+
+/* ---------- boot ---------- */
+const config = {
+  type: Phaser.AUTO,
+  parent: "game",
+  width: W,
+  height: H,
+  backgroundColor: "#1b1030",
+  physics: { default: "arcade", arcade: { gravity: { y: 900 }, debug: false } },
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+  scene: [GameScene]
+};
+window.addEventListener("load", () => { window.game = new Phaser.Game(config); });
+</script>
+</body>
+</html>
